@@ -1,72 +1,182 @@
+import java.time.LocalDateTime;
+import java.util.*;
+import java.lang.*;
+import java.util.concurrent.CopyOnWriteArraySet;
+
 /*
-chain of responsibility and singleton
+
+    Logger:
+        log(message):
+        LogAppender.log(logMessage)
+
+   interface LogAppender:
+             FileAppender
+             ConsoleAppender
+             DatabaseAppender
+
+   interface LogFormatter:
+            format(String message, Timestamp, LogLevel)
+            PlainTextFormatter
+            JsonFormatter
+
  */
-enum LogLevel { DEBUG, INFO, ERROR }   // ordinal: DEBUG=0 < INFO=1 < ERROR=2
+enum LogLevel {
+    DEBUG, INFO, WARN, ERROR
+}
 
-abstract class LogHandler {
-    protected LogLevel level;
-    protected LogHandler next;          // the "next link" — this is what makes it a chain
+final class LogMessage {
+    private final String message;
+    private final LogLevel level;
+    private final LocalDateTime timestamp;
 
-    public LogHandler(LogLevel level) { this.level = level; }
-
-    public LogHandler setNext(LogHandler next) {   // returns next to allow chaining
-        this.next = next;
-        return next;
+    public LogMessage(String message, LogLevel level) {
+        this.message = message;
+        this.level = level;
+        this.timestamp = LocalDateTime.now();
     }
 
-    public void log(LogLevel msgLevel, String message) {
-        if (msgLevel.ordinal() >= this.level.ordinal()) {   // is this handler responsible?
-            write(message);
-        }
-        if (next != null) next.log(msgLevel, message);       // pass down the chain
+    public String getMessage() {
+        return message;
     }
 
-    protected abstract void write(String message);           // each handler writes differently
+    public LogLevel getLevel() {
+        return level;
+    }
+
+    public LocalDateTime getTimestamp() {
+        return timestamp;
+    }
 }
 
-class ConsoleHandler extends LogHandler {
-    public ConsoleHandler(LogLevel level) { super(level); }
-    protected void write(String message) { System.out.println("[Console] " + message); }
+interface LogFormatter {
+    String format(LogMessage logMessage);
 }
-class FileHandler extends LogHandler {
-    public FileHandler(LogLevel level) { super(level); }
-    protected void write(String message) { System.out.println("[File] " + message); /* real: write to file */ }
+
+class PlainTextFormatter implements LogFormatter {
+
+    @Override
+    public String format(LogMessage logMessage) {
+        return logMessage.getTimestamp() + " [" + logMessage.getLevel().name() + "] " + logMessage.getMessage();
+    }
 }
-class ErrorHandler extends LogHandler {
-    public ErrorHandler(LogLevel level) { super(level); }
-    protected void write(String message) { System.out.println("[ALERT] " + message); }
+
+class JsonFormatter implements LogFormatter {
+
+    @Override
+    public String format(LogMessage logMessage) {
+        // json
+        return "json log placeholder";
+    }
+}
+
+interface LogAppender {
+    void log(LogMessage logMessage);
+    void setFormatter(LogFormatter formatter);
+}
+
+class FileAppender implements LogAppender {
+    private volatile LogFormatter formatter;
+
+    public FileAppender(LogFormatter formatter) {this.formatter = formatter;}
+
+    @Override
+    public synchronized void log(LogMessage logMessage) {
+        String formattedMessage = formatter.format(logMessage);
+        // actual file writing logic
+        System.out.println(formattedMessage);
+    }
+
+    @Override
+    public void setFormatter(LogFormatter formatter) {
+        this.formatter = formatter;
+    }
+}
+
+class ConsoleAppender implements LogAppender {
+    private volatile LogFormatter formatter;
+
+    public ConsoleAppender(LogFormatter formatter) {this.formatter = formatter;}
+
+    @Override
+    public void log(LogMessage logMessage) {
+        String formattedMessage = formatter.format(logMessage);
+        System.out.println(formattedMessage);
+    }
+
+    @Override
+    public void setFormatter(LogFormatter formatter) {
+        this.formatter = formatter;
+    }
 }
 
 class Logger {
-    private static Logger instance;              // the single instance
-    private final LogHandler chain;
+    private volatile LogLevel minLogLevel = LogLevel.INFO;
+    private static final Logger instance = new Logger();
+    private final Set<LogAppender> logAppenders = new CopyOnWriteArraySet<>();
 
-    private Logger() {                            // private constructor — nobody else can `new` it
-        // build the chain once: console logs everything, file logs INFO+, alert logs ERROR only
-        LogHandler console = new ConsoleHandler(LogLevel.DEBUG);
-        console.setNext(new FileHandler(LogLevel.INFO))
-                .setNext(new ErrorHandler(LogLevel.ERROR));
-        this.chain = console;
+    private Logger() {
+        logAppenders.add(new ConsoleAppender(new PlainTextFormatter()));
     }
 
-    public static synchronized Logger getInstance() {   // thread-safe lazy init
-        if (instance == null) instance = new Logger();
+    public static Logger getInstance() {
         return instance;
     }
 
-    public void log(LogLevel level, String message) { chain.log(level, message); }
-    // convenience:
-    public void debug(String m) { log(LogLevel.DEBUG, m); }
-    public void info(String m)  { log(LogLevel.INFO, m); }
-    public void error(String m) { log(LogLevel.ERROR, m); }
+    public void setMinLogLevel(LogLevel level) {
+        minLogLevel = level;
+    }
+
+    public void addDestinationLogger(LogAppender appender) { logAppenders.add(appender);}
+
+    public void log(LogLevel level, String message) {
+        if (level.ordinal() < minLogLevel.ordinal()) {
+            return;
+        }
+
+        LogMessage logMessage = new LogMessage(message, level);
+
+        for (LogAppender appender : logAppenders) {
+            appender.log(logMessage);
+        }
+    }
+
+    public void debug(String message) {
+        log(LogLevel.DEBUG, message);
+    }
+
+    public void info(String message) {
+        log(LogLevel.INFO, message);
+    }
+
+    public void warn(String message) {
+        log(LogLevel.WARN, message);
+    }
+
+    public void error(String message) {
+        log(LogLevel.ERROR, message);
+    }
+
+    public void removeDestinationLogger(LogAppender appender) {
+        logAppenders.remove(appender);
+    }
 }
 
 public class Main {
     public static void main(String[] args) {
-        Logger log = Logger.getInstance();
-        log.debug("connecting to db");      // only Console fires (DEBUG < INFO, < ERROR)
-        log.info("user logged in");         // Console + File fire
-        log.error("payment failed");        // Console + File + ALERT all fire
+        Logger logger = Logger.getInstance();
+
+        logger.info("Application started"); // Console only
+
+        FileAppender fileAppender = new FileAppender(new PlainTextFormatter());
+
+        logger.addDestinationLogger(fileAppender);
+
+        logger.info("User logged in");      // Console + File
+        fileAppender.setFormatter(new JsonFormatter());
+        logger.error("Connection failed"); // Console + File
+
+        logger.removeDestinationLogger(fileAppender);
+
+        logger.info("Application stopped"); // Console only
     }
 }
-
